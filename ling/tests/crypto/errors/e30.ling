@@ -1,0 +1,5 @@
+# Expected: runtime error (LING_API.md §2/§3 plain-valued builtin, malformed input).
+bind start = do {
+    print(lw_meets_difficulty("0000000000000000000000000000000000000000000000000000000000000000", "340282366920938463463374607431768211456"))
+    print("NOT REACHED")
+}

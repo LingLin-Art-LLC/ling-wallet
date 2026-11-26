@@ -1,0 +1,7 @@
+# api.ling — the records the backend hands to the UI (docs/LING_BACKEND.md).
+
+form Summary { unlocked, pending, short_address, address_hash, sync_kind, sync_height, sync_target, network_name, churn_on, churn_queue }
+form TxRecord { txid, direction, amount, fee, height, confirmations, timestamp, counterparty, memo, reduced }
+form Prepared { id, to, address_hash, amount, fee, inputs, outputs, size_bytes, ring_size, reduced }
+form Mining { enabled, threads, max_threads, intensity, hashrate, blocks_found, difficulty, trace, pause_when_busy, paused_reason }
+form NetStatus { peers, route, seeds_verified, height, difficulty, mempool, node_fp }

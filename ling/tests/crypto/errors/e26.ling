@@ -1,0 +1,5 @@
+# Expected: runtime error (LING_API.md §2/§3 plain-valued builtin, malformed input).
+bind start = do {
+    print(lw_aead_seal("07", "090909090909090909090909090909090909090909090909", "", ""))
+    print("NOT REACHED")
+}

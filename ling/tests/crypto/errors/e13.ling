@@ -1,0 +1,5 @@
+# Expected: runtime error (LING_API.md §2/§3 plain-valued builtin, malformed input).
+bind start = do {
+    print(base32_encode("xyz"))
+    print("NOT REACHED")
+}

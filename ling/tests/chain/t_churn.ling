@@ -1,0 +1,228 @@
+# Auto-churn test (single isolate, no network): Alice pays Bob; Bob's wallet
+# classifies the received coins as payer-traceable (hop 0), churns them twice
+# through real mined self-sends, and ends clean — while Alice's own change and
+# coinbases are never candidates. Exercises the scan-derived self-send
+# detection ("churnh/"), churn_source_hop, churn_candidates, plan_churn and
+# the amount-0 build_tx self-send path.
+
+use "../../core/params.ling"
+use "../../core/codec.ling"
+use "../../core/money.ling"
+use "../../core/chain.ling"
+use "../../core/mempool.ling"
+use "../../core/wallet.ling"
+
+fn check(name, cond) {
+    if cond {
+        print("PASS ", name)
+        st_add("pass", 1)
+    } else {
+        print("FAIL ", name)
+        st_add("fail", 1)
+    }
+    return cond
+}
+
+fn mine_on(parent, view_pk, spend_pk, txs) {
+    bind pm = block_meta(parent).x
+    bind height = pm.height + 1
+    bind fees = 0
+    bind i = 0
+    while i < len(txs) {
+        bind fees = fees + list_get(txs, i).fee
+        bind i = i + 1
+    }
+    bind cb = coinbase_tx(height, coinbase_split(block_reward(pm.generated) + fees), view_pk, spend_pk)
+    bind all = [cb]
+    bind i = 0
+    while i < len(txs) {
+        bind all = list_push(all, list_get(txs, i))
+        bind i = i + 1
+    }
+    bind ts = GENESIS_TIMESTAMP + height * TARGET_BLOCK_SECS
+    bind b = Block(Header(BLOCK_VERSION, NET_ID, height, parent, ts, "", 0), all)
+    bind b = Block(with_merkle(b.header, block_merkle(b)), all)
+    return [b, accept_block(b, ts)]
+}
+
+fn mine(view_pk, spend_pk, txs) {
+    bind r = mine_on(chain_tip().id, view_pk, spend_pk, txs)
+    bind what = match list_get(r, 1) {
+        ok(v) => list_get(v, 0),
+        bad(e) => "bad: " + e,
+    }
+    if what != "extended" {
+        print("mine failed: ", what)
+    }
+    return list_get(r, 0)
+}
+
+# Build, pool, mine (coinbase to `view/spend`) and rescan one churn hop over
+# the current candidate set. → the churn's txid, or "" on any failure.
+fn churn_hop(view_pk, spend_pk) {
+    bind tip = chain_tip().height
+    bind cands = churn_candidates(tip)
+    if len(cands) == 0 {
+        return ""
+    }
+    bind plan = match plan_churn(cands) {
+        ok(v) => v,
+        bad(e) => (),
+    }
+    if plan == () {
+        return ""
+    }
+    # Like the walletd auto-churn: amount 0 + change = everything sends each
+    # output to our own keys through build_tx's change path.
+    bind built = match build_tx(plan, (), 0, "", tip) {
+        ok(v) => v,
+        bad(e) => (),
+    }
+    if built == () {
+        return ""
+    }
+    bind tx = list_get(built, 0)
+    if pool_add(tx, 0) != "added" {
+        return ""
+    }
+    mine(view_pk, spend_pk, pool_select(65536))
+    pool_on_new_tip([], 0)
+    scan_sync(1000)
+    return tx_id(tx)
+}
+
+fn hop_of_outputs_from(txid) {
+    bind hop = -1
+    bind i = 0
+    while i < st_llen("owned") {
+        bind o = st_lget("owned", i)
+        if list_get(o, 4) == txid {
+            bind hop = churn_source_hop(o)
+        }
+        bind i = i + 1
+    }
+    return hop
+}
+
+bind start = do {
+    st_set("test_genesis_difficulty", "1")
+    bind dir = env_get("TEMP", ".") + "/lwtest-churn-" + lw_random(4)
+    make_dir(dir)
+    chain_open(dir + "/chain.db")
+
+    # churn_delay: the real gamma law's 1-24 h bounds first, then the test
+    # override (shared_put is sticky, so the override has to come last).
+    bind lo_ok = true
+    bind hi_ok = true
+    bind i = 0
+    while i < 200 {
+        bind d = churn_delay()
+        if d < 3600 { bind lo_ok = false }
+        if d > 86400 { bind hi_ok = false }
+        bind i = i + 1
+    }
+    check("churn_delay never below 1 h", lo_ok)
+    check("churn_delay never above 24 h", hi_ok)
+    shared_put("test_churn_delay", "1")
+    check("churn_delay honours the test override", churn_delay() == 1)
+
+    # Two wallets in one isolate: derive Bob's publics, then load Alice.
+    keys_load(lw_xof("test/bob", [], 32))
+    bind bob_view = st_get("k_view_pk", "")
+    bind bob_spend = st_get("k_spend_pk", "")
+    bind bob_bundle = bundle_parse(st_get("k_bundle", "")).x
+    keys_drop()
+    keys_load(lw_xof("test/alice", [], 32))
+    bind a_view = st_get("k_view_pk", "")
+    bind a_spend = st_get("k_spend_pk", "")
+
+    bind n = 0
+    while n < 64 {
+        mine(a_view, a_spend, [])
+        bind n = n + 1
+    }
+    scan_reset()
+    scan_sync(1000)
+
+    # Alice's mined coins are coinbases: no payer, never churn candidates.
+    check("coinbases are not churn candidates", len(churn_candidates(64)) == 0)
+
+    # Alice pays Bob 3 LNG.
+    bind amount = 3 * COIN
+    bind plan = plan_send(64, amount).x
+    bind pay = list_get(build_tx(plan, bob_bundle, amount, "pay", 64).x, 0)
+    bind pay_txid = tx_id(pay)
+    check("pool accepts the payment", pool_add(pay, 0) == "added")
+    mine(a_view, a_spend, pool_select(65536))
+    pool_on_new_tip([], 0)
+    scan_sync(1000)
+
+    # Alice's view: a normal payment is not a self-send, and her change from it
+    # is clean (the payer she spent from never learns the change secrets).
+    check("payment not marked as a self-send", st_get(own_key("churnh/", pay_txid), 0) == 0)
+    check("alice's change is not a candidate", len(churn_candidates(chain_tip().height)) == 0)
+    bind change_hop = hop_of_outputs_from(pay_txid)
+    check("alice's change is classified clean", change_hop == 9)
+
+    # Bob's view: the received coins are payer-traceable (hop 0) once mature.
+    keys_drop()
+    keys_load(lw_xof("test/bob", [], 32))
+    scan_reset()
+    scan_sync(1000)
+    check("bob's coins are hop 0", hop_of_outputs_from(pay_txid) == 0)
+    check("immature coins not yet candidates", len(churn_candidates(chain_tip().height)) == 0)
+    bind n = 0
+    while n < MIN_OUTPUT_AGE {
+        mine(a_view, a_spend, [])
+        bind n = n + 1
+    }
+    scan_sync(1000)
+    bind tip = chain_tip().height
+    bind cands = churn_candidates(tip)
+    check("mature received coins are candidates", len(cands) > 0)
+
+    # plan_churn economics on the real candidate set.
+    bind cplan = plan_churn(cands).x
+    bind fee = list_get(cplan, 1)
+    bind camount = list_get(cplan, 2)
+    check("churn plan balances", camount + fee == coins_sum(cands))
+    check("churn amount is round", camount % 1000 == 0)
+    check("churn fee within 10%", fee * 10 <= coins_sum(cands))
+
+    # Hop 1: Bob churns; the scan reclassifies via the self-send rule.
+    bind churn1 = churn_hop(a_view, a_spend)
+    check("first churn mined and scanned", churn1 != "")
+    check("first churn marked hop 1", st_get(own_key("churnh/", churn1), 0) == 1)
+    check("hop-1 outputs still candidates once mature", hop_of_outputs_from(churn1) == 1)
+
+    # Mature hop-1 outputs, churn again: hop 2, and then nothing is left.
+    bind n = 0
+    while n < MIN_OUTPUT_AGE {
+        mine(a_view, a_spend, [])
+        bind n = n + 1
+    }
+    scan_sync(1000)
+    bind churn2 = churn_hop(a_view, a_spend)
+    check("second churn mined and scanned", churn2 != "")
+    check("second churn marked hop 2", st_get(own_key("churnh/", churn2), 0) == 2)
+    check("hop-2 outputs are clean", hop_of_outputs_from(churn2) >= 2)
+    bind n = 0
+    while n < MIN_OUTPUT_AGE {
+        mine(a_view, a_spend, [])
+        bind n = n + 1
+    }
+    scan_sync(1000)
+    check("no candidates left after two hops", len(churn_candidates(chain_tip().height)) == 0)
+
+    # Uneconomic coins are refused rather than churned at a silly fee.
+    st_lpush("owned", [2000, 0, 1, 0, "fake-src", 0, "", "fake-ki", -1, "", ""])
+    bind tiny = plan_churn([st_llen("owned") - 1])
+    bind tiny_err = match tiny {
+        ok(v) => "",
+        bad(e) => e,
+    }
+    check("tiny coin is uneconomic to churn", tiny_err == "uneconomic")
+
+    print("")
+    print(format("{} passed, {} failed", st_get("pass", 0), st_get("fail", 0)))
+}

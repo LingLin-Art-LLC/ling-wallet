@@ -1,0 +1,14 @@
+/data*
+*.lw
+/keys
+
+# generated: font glyph caches, web builds, editor checks
+/cache
+/ling/cache
+/dist
+/target
+.ling-build/
+.lingtp/
+
+# test scratch
+.p2p_test/

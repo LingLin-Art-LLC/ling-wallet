@@ -1,0 +1,5 @@
+# Expected: runtime error (LING_API.md §2/§3 plain-valued builtin, malformed input).
+bind start = do {
+    print(u64le_hex(9007199254740992))
+    print("NOT REACHED")
+}

@@ -1,0 +1,5 @@
+# Expected: runtime error (LING_API.md §2/§3 plain-valued builtin, malformed input).
+bind start = do {
+    print(big_add("115792089237316195423570985008687907853269984665640564039457584007913129639935", "1"))
+    print("NOT REACHED")
+}

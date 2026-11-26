@@ -1,0 +1,5 @@
+# Expected: runtime error (LING_API.md §2/§3 plain-valued builtin, malformed input).
+bind start = do {
+    print(lw_mnemonic_from("00"))
+    print("NOT REACHED")
+}

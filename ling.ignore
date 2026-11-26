@@ -1,0 +1,15 @@
+# Never published by `lingfu publish` (which packs the whole folder and does not read .gitignore).
+# Secrets: the seed authority key, node identities, wallet files.
+keys/
+*.key
+node_identity*
+*.lw
+# Local node and wallet state, backups.
+data/
+*.old
+.lingtp/
+ling/.lingtp/
+# Generated: font glyph caches.
+cache/
+ling/cache/
+.p2p_test/

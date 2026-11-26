@@ -1,0 +1,5 @@
+# Expect: runtime error "chan_send: unknown handle (not held by this thread)".
+bind start = do {
+    chan_send("0123456789abcdef0123456789abcdef", 1)
+    print("FAIL forged handle accepted")
+}
